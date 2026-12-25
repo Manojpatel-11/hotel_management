@@ -1,0 +1,21 @@
+import axios from 'axios';
+
+const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api' });
+api.interceptors.request.use((config) => {
+  if (import.meta.env.PROD && !import.meta.env.VITE_API_URL) {
+    return Promise.reject(new Error('VITE_API_URL must be configured for production deployment.'));
+  }
+  const token = localStorage.getItem('lg1-token');
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+export function unwrap(response) {
+  return response.data.data;
+}
+
+export function errorMessage(error) {
+  return error.response?.data?.message || error.message || 'Something went wrong.';
+}
+
+export default api;
