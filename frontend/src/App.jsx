@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { BedDouble, CalendarDays, Check, ClipboardList, Hotel, LogOut, Menu, Plus, Search, ShieldCheck, Users, X } from 'lucide-react';
+import { BedDouble, Bell, CalendarDays, Check, ClipboardList, Download, Hotel, LogIn, LogOut, Menu, Plus, Receipt, Search, ShieldCheck, Users, X } from 'lucide-react';
 import api, { errorMessage, unwrap } from './api';
 
 const roleLabels = { admin: 'Administrator', front_desk: 'Front desk', guest: 'Guest' };
@@ -33,7 +33,6 @@ function App() {
   </Routes></SessionContext.Provider>;
 }
 
-import { createContext, useContext } from 'react';
 const SessionContext = createContext(null);
 const useAuth = () => useContext(SessionContext);
 
@@ -63,6 +62,7 @@ function Shell() {
           {navItems.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => `flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium ${isActive ? 'bg-emerald-50 text-emerald-900' : 'text-stone-600 hover:bg-stone-100'}`}><Icon size={16} />{label}</NavLink>)}
         </nav>
         <div className="hidden items-center gap-3 md:flex">
+          {user.role === 'guest' && <NotificationsBell />}
           <div className="text-right"><p className="text-sm font-semibold">{user.name}</p><p className="text-xs text-stone-500">{roleLabels[user.role]}</p></div>
           <button aria-label="Sign out" title="Sign out" onClick={signOut} className="rounded-xl p-2 text-stone-500 hover:bg-stone-200"><LogOut size={18} /></button>
         </div>
@@ -199,27 +199,224 @@ function EmptyState({ icon: Icon, title, text }) {
   return <div className="panel col-span-full flex flex-col items-center px-6 py-14 text-center"><span className="mb-4 rounded-2xl bg-stone-100 p-3 text-stone-500"><Icon size={23} /></span><h3 className="font-semibold">{title}</h3><p className="mt-1 text-sm text-stone-500">{text}</p></div>;
 }
 
+function formatActor(actor) {
+  if (!actor) return '—';
+  const role = actor.role === 'guest' ? 'Guest' : actor.role === 'front_desk' ? 'Front desk' : 'Admin';
+  return actor.name ? `${actor.name} (${role})` : role;
+}
+
+function formatDateTime(value) {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return parsed.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+async function downloadBillPdf(stayId, bookingCode) {
+  const response = await api.get(`/bills/${stayId}/pdf`, { responseType: 'blob' });
+  const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+  const link = document.createElement('a');
+  const safeCode = String(bookingCode || stayId).replace(/[^a-zA-Z0-9_-]/g, '');
+  link.href = blobUrl;
+  link.download = `LG1-Bill-${safeCode}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(blobUrl);
+}
+
+function NotificationsBell() {
+  const [items, setItems] = useState([]);
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const load = useCallback(async () => {
+    try { setItems(unwrap(await api.get('/notifications/mine'))); } catch { /* ignore transient poll errors */ }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useAutoRefresh(load, 5000);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onOutside = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [open]);
+  const unread = items.filter((item) => !item.read).length;
+  const markRead = async (id) => {
+    try { await api.patch(`/notifications/${id}/read`); await load(); } catch { /* ignore */ }
+  };
+  const markAllRead = async () => {
+    try { await api.patch('/notifications/read-all'); await load(); } catch { /* ignore */ }
+  };
+  return <div className="relative" ref={containerRef}>
+    <button aria-label="Notifications" title="Notifications" onClick={() => setOpen((value) => !value)} className="relative rounded-xl p-2 text-stone-600 hover:bg-stone-200">
+      <Bell size={18} />
+      {unread > 0 && <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-700 px-1 text-[10px] font-bold text-white">{unread > 9 ? '9+' : unread}</span>}
+    </button>
+    {open && <div className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xl">
+      <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
+        <p className="text-sm font-semibold text-stone-900">Notifications {unread > 0 ? `(${unread})` : ''}</p>
+        {unread > 0 && <button onClick={markAllRead} className="text-xs font-medium text-emerald-800 hover:underline">Mark all read</button>}
+      </div>
+      <div className="max-h-80 divide-y divide-stone-100 overflow-y-auto">
+        {items.map((item) => <button key={item._id} onClick={() => !item.read && markRead(item._id)} className={`block w-full px-4 py-3 text-left transition hover:bg-stone-50 ${item.read ? 'bg-white' : 'bg-emerald-50/50'}`}>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-stone-900">{item.title}</p>
+            {!item.read && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-700" />}
+          </div>
+          <p className="mt-1 text-xs leading-5 text-stone-600">{item.message}</p>
+          <p className="mt-1 text-[11px] text-stone-400">{formatDateTime(item.createdAt)}</p>
+        </button>)}
+        {!items.length && <p className="px-4 py-6 text-center text-xs text-stone-500">No updates yet. Check-in and check-out updates from the front desk will appear here.</p>}
+      </div>
+      <div className="border-t border-stone-100 bg-stone-50 px-4 py-2 text-right">
+        <Link to="/reservations" onClick={() => setOpen(false)} className="text-xs font-semibold text-emerald-800 hover:underline">Go to My reservations</Link>
+      </div>
+    </div>}
+  </div>;
+}
+
+function BillSummary({ bill, stay, bookingCode, onError }) {
+  const [downloading, setDownloading] = useState(false);
+  const stayId = stay?._id || bill.stayId;
+  const handleDownload = async () => {
+    setDownloading(true);
+    try { await downloadBillPdf(stayId, bookingCode); }
+    catch (e) { onError?.(errorMessage(e)); }
+    finally { setDownloading(false); }
+  };
+  return <div className="mt-2 w-full rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
+      <div className="flex items-center gap-2">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-900"><Receipt size={16} /></span>
+        <div>
+          <p className="font-semibold text-stone-900">Final bill · INV-{String(bill._id).slice(-8).toUpperCase()}</p>
+          <p className="text-xs text-stone-500">
+            Issued {formatDateTime(bill.issuedAt || bill.createdAt)}
+            {stay?.roomId?.roomNumber ? ` · Room ${stay.roomId.roomNumber}` : ''}
+          </p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <StatusBadge status={bill.paymentStatus} />
+        <button onClick={handleDownload} disabled={downloading} className="btn-secondary py-1.5 px-3 text-xs">
+          <Download size={14} />{downloading ? 'Preparing…' : 'Download PDF'}
+        </button>
+      </div>
+    </div>
+    {stay && <div className="mb-3 grid gap-2 rounded-lg bg-white p-3 text-xs text-stone-600 sm:grid-cols-2">
+      <p><span className="font-medium text-stone-800">Check-in:</span> {formatDateTime(stay.actualCheckIn)}{stay.checkedInBy ? ` · ${formatActor(stay.checkedInBy)}` : ''}</p>
+      <p><span className="font-medium text-stone-800">Check-out:</span> {formatDateTime(stay.actualCheckOut)}{stay.checkedOutBy ? ` · ${formatActor(stay.checkedOutBy)}` : ''}</p>
+    </div>}
+    <p>Room charges <span className="float-right font-medium">${Number(bill.roomCharges).toFixed(2)}</span></p>
+    {(bill.extraCharges || []).map((charge, index) => <p key={`${charge.label}-${index}`} className="mt-1 text-stone-600">{charge.label}<span className="float-right">${Number(charge.amount).toFixed(2)}</span></p>)}
+    <p className="mt-1 text-stone-600">Tax (12%) <span className="float-right">${Number(bill.tax).toFixed(2)}</span></p>
+    <p className="mt-2 border-t border-stone-200 pt-2 text-base font-semibold text-stone-900">Total <span className="float-right">${Number(bill.totalAmount).toFixed(2)}</span></p>
+  </div>;
+}
+
 function MyReservations() {
   const [reservations, setReservations] = useState([]);
+  const [notifications, setNotifications] = useState([]);
   const [bills, setBills] = useState({});
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const prevStatusesRef = useRef(null);
   const load = useCallback(async () => {
     try {
-      const items = unwrap(await api.get('/reservations/mine')); setReservations(items); setError('');
+      const [items, noteItems] = await Promise.all([
+        api.get('/reservations/mine').then(unwrap),
+        api.get('/notifications/mine').then(unwrap).catch(() => [])
+      ]);
+      if (prevStatusesRef.current) {
+        const changes = [];
+        for (const item of items) {
+          const prev = prevStatusesRef.current.get(item._id);
+          if (prev && prev !== item.status) {
+            if (item.status === 'checked_in') {
+              changes.push(`Front desk has checked you in${item.stay?.roomId?.roomNumber ? ` to Room ${item.stay.roomId.roomNumber}` : ''}.`);
+            } else if (item.status === 'checked_out') {
+              changes.push(`Front desk has checked you out. Your bill is now available below.`);
+            }
+          }
+        }
+        if (changes.length) setNotice(changes.join(' '));
+      }
+      prevStatusesRef.current = new Map(items.map((item) => [item._id, item.status]));
+      setReservations(items);
+      setNotifications(noteItems);
+      setBills((current) => {
+        const next = { ...current };
+        for (const item of items) {
+          if (item.bill) next[item._id] = item.bill;
+        }
+        return next;
+      });
+      setError('');
     } catch (e) { setError(errorMessage(e)); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  useAutoRefresh(load);
-  const cancel = async (id) => { try { await api.patch(`/reservations/${id}/cancel`); await load(); } catch (e) { setError(errorMessage(e)); } };
-  const getBill = async (reservationId) => {
-    try {
-      const stay = unwrap(await api.get(`/reservations/${reservationId}/stay`));
-      const bill = unwrap(await api.get(`/bills/${stay._id}`));
-      setBills((current) => ({ ...current, [reservationId]: bill }));
-    } catch (e) { setError(errorMessage(e)); }
+  useAutoRefresh(load, 5000);
+  const cancel = async (id) => {
+    setBusyId(id); setError(''); setNotice('');
+    try { await api.patch(`/reservations/${id}/cancel`); setNotice('Reservation cancelled.'); await load(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusyId(''); }
   };
-  return <><PageHeading eyebrow="Your trips" title="My reservations" subtitle="Keep track of your upcoming stays and past visits." />{error && <Notice message={error} onClose={() => setError('')} />}
-    <div className="space-y-3">{reservations.map((reservation) => <article key={reservation._id} className="panel flex flex-wrap items-center justify-between gap-4 p-5"><div className="min-w-[220px] flex-1"><div className="flex items-center gap-2"><h2 className="font-semibold">{reservation.hotelId?.name}</h2><StatusBadge status={reservation.status} /></div><p className="mt-1 text-sm text-stone-500">{reservation.roomTypeId?.name} · {reservation.guestsCount} guest{reservation.guestsCount > 1 ? 's' : ''}</p><p className="mt-2 flex items-center gap-2 text-sm text-stone-600"><CalendarDays size={15} />{new Date(reservation.checkInDate).toLocaleDateString()} – {new Date(reservation.checkOutDate).toLocaleDateString()}</p><p className="mt-1 text-xs text-stone-400">Booking {reservation.bookingCode}</p></div><div className="flex items-center gap-2"><div className="mr-2 text-right"><p className="font-semibold">${reservation.totalEstimatedPrice}</p><p className="text-xs text-stone-500">estimated</p></div>{reservation.status === 'confirmed' && <button className="btn-secondary text-red-700" onClick={() => cancel(reservation._id)}>Cancel</button>}{reservation.status === 'checked_out' && <button className="btn-secondary" onClick={() => getBill(reservation._id)}>View bill</button>}</div>{bills[reservation._id] && <div className="w-full rounded-xl bg-stone-50 p-4 text-sm"><div className="mb-2 flex items-center justify-between font-semibold"><span>Final bill</span><StatusBadge status={bills[reservation._id].paymentStatus} /></div><p>Room charges <span className="float-right">${bills[reservation._id].roomCharges.toFixed(2)}</span></p>{bills[reservation._id].extraCharges.map((charge, index) => <p key={`${charge.label}-${index}`} className="mt-1">{charge.label}<span className="float-right">${charge.amount.toFixed(2)}</span></p>)}<p className="mt-1">Tax <span className="float-right">${bills[reservation._id].tax.toFixed(2)}</span></p><p className="mt-2 border-t pt-2 font-semibold">Total <span className="float-right">${bills[reservation._id].totalAmount.toFixed(2)}</span></p></div>}</article>)}</div>
+  const getBill = async (reservation) => {
+    setBusyId(reservation._id); setError('');
+    try {
+      const stay = reservation.stay || unwrap(await api.get(`/reservations/${reservation._id}/stay`));
+      const bill = unwrap(await api.get(`/bills/${stay._id}`));
+      setBills((current) => ({ ...current, [reservation._id]: bill }));
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusyId(''); }
+  };
+  const markAllRead = async () => {
+    try { await api.patch('/notifications/read-all'); await load(); } catch (e) { setError(errorMessage(e)); }
+  };
+  const unreadNotifications = notifications.filter((item) => !item.read);
+  return <><PageHeading eyebrow="Your trips" title="My reservations" subtitle="Track check-in and check-out updates from the front desk, view your auto-generated bill, and download it as a PDF." />
+    <Notice message={notice} onClose={() => setNotice('')} />
+    {error && <Notice message={error} onClose={() => setError('')} />}
+    {unreadNotifications.length > 0 && <section className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <p className="flex items-center gap-2 text-sm font-semibold text-emerald-950"><Bell size={16} /> Front desk updates ({unreadNotifications.length})</p>
+        <button onClick={markAllRead} className="text-xs font-semibold text-emerald-800 hover:underline">Mark all read</button>
+      </div>
+      <div className="space-y-1.5">
+        {unreadNotifications.slice(0, 4).map((item) => <p key={item._id} className="text-xs text-emerald-900">
+          <span className="font-semibold">{item.title}:</span> {item.message} <span className="text-emerald-700/80">· {formatDateTime(item.createdAt)}</span>
+        </p>)}
+      </div>
+    </section>}
+    <div className="space-y-3">{reservations.map((reservation) => {
+      const bill = reservation.bill || bills[reservation._id];
+      const stay = reservation.stay;
+      const isBusy = busyId === reservation._id;
+      return <article key={reservation._id} className="panel flex flex-wrap items-center justify-between gap-4 p-5">
+        <div className="min-w-[240px] flex-1">
+          <div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{reservation.hotelId?.name}</h2><StatusBadge status={reservation.status} /></div>
+          <p className="mt-1 text-sm text-stone-500">{reservation.roomTypeId?.name} · {reservation.guestsCount} guest{reservation.guestsCount > 1 ? 's' : ''}{stay?.roomId?.roomNumber ? ` · Room ${stay.roomId.roomNumber}` : ''}</p>
+          <p className="mt-2 flex items-center gap-2 text-sm text-stone-600"><CalendarDays size={15} />{new Date(reservation.checkInDate).toLocaleDateString()} – {new Date(reservation.checkOutDate).toLocaleDateString()}</p>
+          {reservation.status === 'confirmed' && <p className="mt-2 text-xs text-stone-500">Check-in and check-out are handled by the front desk. You will be notified here automatically.</p>}
+          {reservation.status === 'checked_in' && stay?.actualCheckIn && <p className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-900"><LogIn size={13} />Checked in by {formatActor(stay.checkedInBy)} · {formatDateTime(stay.actualCheckIn)}{stay.roomId?.roomNumber ? ` · Room ${stay.roomId.roomNumber}` : ''}</p>}
+          {reservation.status === 'checked_out' && stay?.actualCheckOut && <p className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-700"><LogOut size={13} />Checked out by {formatActor(stay.checkedOutBy)} · {formatDateTime(stay.actualCheckOut)}</p>}
+          <p className="mt-1.5 text-xs text-stone-400">Booking {reservation.bookingCode}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="mr-2 text-right">
+            <p className="font-semibold">${bill ? Number(bill.totalAmount).toFixed(2) : reservation.totalEstimatedPrice}</p>
+            <p className="text-xs text-stone-500">{bill ? 'final bill' : 'estimated'}</p>
+          </div>
+          {reservation.status === 'confirmed' && <button className="btn-secondary py-2 text-red-700" disabled={isBusy} onClick={() => cancel(reservation._id)}>Cancel</button>}
+          {reservation.status === 'checked_out' && !bill && <button className="btn-secondary py-2" disabled={isBusy} onClick={() => getBill(reservation)}>{isBusy ? 'Loading…' : 'View bill'}</button>}
+        </div>
+        {bill && <BillSummary bill={bill} stay={stay} bookingCode={reservation.bookingCode} onError={setError} />}
+      </article>;
+    })}</div>
     {!reservations.length && <EmptyState icon={ClipboardList} title="No reservations yet" text="Browse available stays to plan your next trip." />}
   </>;
 }
@@ -241,25 +438,87 @@ function AdminOverview() {
 }
 
 function FrontDesk() {
-  const [reservations, setReservations] = useState([]);
-  const [stays, setStays] = useState([]);
+  const [todayReservations, setTodayReservations] = useState([]);
+  const [allReservations, setAllReservations] = useState([]);
+  const [reservationView, setReservationView] = useState('all');
+  const [allStays, setAllStays] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
   const [notice, setNotice] = useState('');
+  const [downloadingStayId, setDownloadingStayId] = useState('');
   const load = useCallback(async () => {
     try {
-      const [reservationResult, stayResult, roomResult] = await Promise.all([api.get('/reservations?today=true'), api.get('/stays/active'), api.get('/rooms')]);
-      setReservations(unwrap(reservationResult)); setStays(unwrap(stayResult)); setRooms(unwrap(roomResult));
+      const [todayResult, allResult, stayResult, roomResult] = await Promise.all([
+        api.get('/reservations?today=true'),
+        api.get('/reservations'),
+        api.get('/stays'),
+        api.get('/rooms')
+      ]);
+      setTodayReservations(unwrap(todayResult));
+      setAllReservations(unwrap(allResult));
+      setAllStays(unwrap(stayResult));
+      setRooms(unwrap(roomResult));
       setError('');
     } catch (e) { setError(errorMessage(e)); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  useAutoRefresh(load);
-  return <><PageHeading eyebrow="Operations" title="Front desk" subtitle="Today's arrivals and active stays across all hotels." action={<button className="btn-secondary" onClick={load}>Refresh</button>} />{error && <Notice message={error} onClose={() => setError('')} />}<Notice message={notice} onClose={() => setNotice('')} />
-    <div className="mb-7 grid gap-4 sm:grid-cols-3"><Metric label="Today's arrivals" value={reservations.filter((r) => r.status === 'confirmed').length} icon={CalendarDays} /><Metric label="Active stays" value={stays.length} icon={Users} /><Metric label="Rooms in inventory" value={rooms.length} icon={BedDouble} /></div>
-    <div className="grid gap-6 xl:grid-cols-2"><section className="panel overflow-hidden"><div className="border-b border-stone-100 p-5"><h2 className="font-semibold">Today's reservations</h2><p className="mt-1 text-sm text-stone-500">Check guests into an available physical room.</p></div><div className="divide-y divide-stone-100">{reservations.map((reservation) => <div key={reservation._id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-medium">{reservation.guestId?.name || 'Guest'} <StatusBadge status={reservation.status} /></p><p className="mt-1 text-sm text-stone-500">{reservation.roomTypeId?.name} · {reservation.hotelId?.name}</p><p className="text-xs text-stone-400">{reservation.bookingCode}</p></div>{reservation.status === 'confirmed' && <button className="btn-primary py-2" onClick={() => setSelected({ type: 'checkin', reservation })}>Check in</button>}</div>)}{!reservations.length && <p className="p-5 text-sm text-stone-500">No arrivals scheduled today.</p>}</div></section>
-    <section className="panel overflow-hidden"><div className="border-b border-stone-100 p-5"><h2 className="font-semibold">Active stays</h2><p className="mt-1 text-sm text-stone-500">Check guests out and issue their bill.</p></div><div className="divide-y divide-stone-100">{stays.map((stay) => <div key={stay._id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-medium">{stay.reservationId?.guestId?.name || 'Guest'}</p><p className="mt-1 text-sm text-stone-500">Room {stay.roomId?.roomNumber} · {stay.reservationId?.roomTypeId?.name}</p><p className="text-xs text-stone-400">{stay.reservationId?.bookingCode}</p></div><button className="btn-secondary py-2" onClick={() => setSelected({ type: 'checkout', stay })}>Check out</button></div>)}{!stays.length && <p className="p-5 text-sm text-stone-500">No active stays right now.</p>}</div></section></div>
+  useAutoRefresh(load, 5000);
+  const reservations = reservationView === 'today' ? todayReservations : allReservations;
+  const activeStays = allStays.filter((stay) => !stay.actualCheckOut);
+  const completedStays = allStays.filter((stay) => Boolean(stay.actualCheckOut));
+  const handleDownloadPdf = async (stay) => {
+    setDownloadingStayId(stay._id); setError('');
+    try { await downloadBillPdf(stay._id, stay.reservationId?.bookingCode); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setDownloadingStayId(''); }
+  };
+  return <><PageHeading eyebrow="Operations" title="Front desk" subtitle="Check guests in and out, notify customers automatically, and manage generated bills across hotels." action={<button className="btn-secondary" onClick={load}>Refresh</button>} />{error && <Notice message={error} onClose={() => setError('')} />}<Notice message={notice} onClose={() => setNotice('')} />
+    <div className="mb-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <Metric label="Today's arrivals" value={todayReservations.filter((r) => r.status === 'confirmed').length} icon={CalendarDays} />
+      <Metric label="Active check-ins" value={activeStays.length} icon={LogIn} />
+      <Metric label="Completed check-outs" value={completedStays.length} icon={LogOut} />
+      <Metric label="Rooms in inventory" value={rooms.length} icon={BedDouble} />
+    </div>
+    <div className="grid gap-6 xl:grid-cols-2">
+      <section className="panel overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 p-5">
+          <div>
+            <h2 className="font-semibold">Reservations</h2>
+            <p className="mt-1 text-sm text-stone-500">Check guests into an available room. Customers are notified immediately.</p>
+          </div>
+          <div className="inline-flex rounded-xl bg-stone-100 p-1 text-xs font-semibold">
+            <button onClick={() => setReservationView('all')} className={`rounded-lg px-3 py-1.5 ${reservationView === 'all' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>All ({allReservations.length})</button>
+            <button onClick={() => setReservationView('today')} className={`rounded-lg px-3 py-1.5 ${reservationView === 'today' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>Today ({todayReservations.length})</button>
+          </div>
+        </div>
+        <div className="divide-y divide-stone-100">{reservations.map((reservation) => <div key={reservation._id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="flex flex-wrap items-center gap-2 font-medium">{reservation.guestId?.name || 'Guest'} <StatusBadge status={reservation.status} /></p><p className="text-xs text-stone-500">{reservation.guestId?.email || ''}</p><p className="mt-1 text-sm text-stone-500">{reservation.roomTypeId?.name} · {reservation.hotelId?.name}</p><p className="text-xs text-stone-400">{reservation.bookingCode} · {new Date(reservation.checkInDate).toLocaleDateString()} – {new Date(reservation.checkOutDate).toLocaleDateString()}</p></div>{reservation.status === 'confirmed' && <button className="btn-primary py-2" onClick={() => setSelected({ type: 'checkin', reservation })}><LogIn size={15} /> Check in</button>}</div>)}{!reservations.length && <p className="p-5 text-sm text-stone-500">{reservationView === 'today' ? 'No arrivals scheduled today.' : 'No reservations found.'}</p>}</div>
+      </section>
+      <section className="panel overflow-hidden">
+        <div className="border-b border-stone-100 p-5"><h2 className="font-semibold">Active check-ins</h2><p className="mt-1 text-sm text-stone-500">Check guests out to generate their bill and notify them automatically.</p></div>
+        <div className="divide-y divide-stone-100">{activeStays.map((stay) => <div key={stay._id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="flex flex-wrap items-center gap-2 font-medium">{stay.reservationId?.guestId?.name || 'Guest'} <StatusBadge status="checked_in" /></p><p className="text-xs text-stone-500">{stay.reservationId?.guestId?.email || ''}</p><p className="mt-1 text-sm text-stone-500">Room {stay.roomId?.roomNumber} · {stay.reservationId?.roomTypeId?.name} · {stay.reservationId?.hotelId?.name}</p><p className="mt-1 text-xs text-stone-500">Checked in: {formatDateTime(stay.actualCheckIn)} · By: {formatActor(stay.checkedInBy)}</p><p className="text-xs text-stone-400">{stay.reservationId?.bookingCode}</p></div><button className="btn-secondary py-2" onClick={() => setSelected({ type: 'checkout', stay })}><LogOut size={15} /> Check out</button></div>)}{!activeStays.length && <p className="p-5 text-sm text-stone-500">No active stays right now.</p>}</div>
+      </section>
+    </div>
+    <section className="panel mt-6 overflow-hidden">
+      <div className="border-b border-stone-100 p-5"><h2 className="font-semibold">Check-out history & bills</h2><p className="mt-1 text-sm text-stone-500">Completed stays with auto-generated bills visible to both front desk and customer.</p></div>
+      <div className="overflow-x-auto">
+        {completedStays.length ? <table className="w-full min-w-[780px] text-left text-sm">
+          <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+            <tr>{['Guest', 'Hotel & Room', 'Check-in', 'Check-out', 'Bill', 'Actions'].map((heading) => <th key={heading} className="px-5 py-3 font-semibold">{heading}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {completedStays.map((stay) => <tr key={stay._id}>
+              <td className="px-5 py-4"><p className="font-medium">{stay.reservationId?.guestId?.name || 'Guest'}</p><p className="text-xs text-stone-500">{stay.reservationId?.guestId?.email || ''}</p><p className="text-xs text-stone-400">{stay.reservationId?.bookingCode}</p></td>
+              <td className="px-5 py-4"><p>{stay.reservationId?.hotelId?.name || '—'}</p><p className="text-xs text-stone-500">Room {stay.roomId?.roomNumber || '—'} · {stay.reservationId?.roomTypeId?.name || ''}</p></td>
+              <td className="px-5 py-4"><p className="text-xs text-stone-700">{formatDateTime(stay.actualCheckIn)}</p><p className="text-xs text-stone-400">{formatActor(stay.checkedInBy)}</p></td>
+              <td className="px-5 py-4"><p className="text-xs text-stone-700">{formatDateTime(stay.actualCheckOut)}</p><p className="text-xs text-stone-400">{formatActor(stay.checkedOutBy)}</p></td>
+              <td className="px-5 py-4">{stay.bill ? <div className="flex items-center gap-2"><span className="font-semibold">${Number(stay.bill.totalAmount).toFixed(2)}</span><StatusBadge status={stay.bill.paymentStatus} /></div> : <span className="text-xs text-stone-400">Pending</span>}</td>
+              <td className="px-5 py-4"><div className="flex items-center gap-2">{stay.bill && <><button className="btn-secondary py-1.5 px-3 text-xs" onClick={() => setSelected({ type: 'bill', stay, bill: stay.bill })}>Manage bill</button><button className="btn-secondary py-1.5 px-3 text-xs" disabled={downloadingStayId === stay._id} onClick={() => handleDownloadPdf(stay)}><Download size={14} />{downloadingStayId === stay._id ? '…' : 'PDF'}</button></>}</div></td>
+            </tr>)}
+          </tbody>
+        </table> : <p className="p-5 text-sm text-stone-500">No completed check-outs yet.</p>}
+      </div>
+    </section>
     {selected && <WorkflowModal selection={selected} rooms={rooms} onClose={() => setSelected(null)} onDone={async (text) => { setSelected(null); setNotice(text); await load(); }} />}
   </>;
 }
@@ -268,12 +527,12 @@ function Metric({ label, value, icon: Icon }) {
   return <div className="panel flex items-center justify-between p-5"><div><p className="text-sm text-stone-500">{label}</p><p className="mt-2 text-3xl font-semibold">{value}</p></div><span className="rounded-xl bg-emerald-50 p-3 text-emerald-800"><Icon size={20} /></span></div>;
 }
 
-function useAutoRefresh(refresh) {
+function useAutoRefresh(refresh, intervalMs = 15000) {
   useEffect(() => {
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refresh();
     };
-    const interval = window.setInterval(refreshWhenVisible, 15000);
+    const interval = window.setInterval(refreshWhenVisible, intervalMs);
     window.addEventListener('focus', refreshWhenVisible);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
@@ -281,15 +540,16 @@ function useAutoRefresh(refresh) {
       window.removeEventListener('focus', refreshWhenVisible);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [refresh]);
+  }, [refresh, intervalMs]);
 }
 
 function WorkflowModal({ selection, rooms, onClose, onDone }) {
   const [roomId, setRoomId] = useState('');
   const [charge, setCharge] = useState({ label: '', amount: '' });
-  const [bill, setBill] = useState(null);
+  const [bill, setBill] = useState(selection.bill || null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const options = rooms.filter((room) =>
     String(room.roomTypeId?._id || room.roomTypeId) === String(selection.reservation?.roomTypeId?._id) &&
     String(room.hotelId?._id || room.hotelId) === String(selection.reservation?.hotelId?._id) &&
@@ -297,7 +557,7 @@ function WorkflowModal({ selection, rooms, onClose, onDone }) {
   );
   const checkIn = async (event) => {
     event.preventDefault(); setBusy(true); setError('');
-    try { await api.post('/stays/check-in', { reservationId: selection.reservation._id, roomId }); onDone('Guest successfully checked in.'); }
+    try { await api.post('/stays/check-in', { reservationId: selection.reservation._id, roomId }); onDone(`Guest ${selection.reservation.guestId?.name || ''} checked in and notified.`); }
     catch (e) { setError(errorMessage(e)); setBusy(false); }
   };
   const checkOut = async () => {
@@ -313,10 +573,32 @@ function WorkflowModal({ selection, rooms, onClose, onDone }) {
   const markPaid = async () => {
     try { await api.patch(`/bills/${selection.stay._id}/paid`); onDone('Bill marked as paid.'); } catch (e) { setError(errorMessage(e)); }
   };
-  return <Modal title={selection.type === 'checkin' ? 'Check in guest' : 'Check out & bill'} onClose={onClose}>
-    {selection.type === 'checkin' ? <form onSubmit={checkIn} className="space-y-4"><div className="rounded-xl bg-stone-50 p-4"><p className="font-semibold">{selection.reservation.guestId?.name}</p><p className="mt-1 text-sm text-stone-500">{selection.reservation.roomTypeId?.name} · {selection.reservation.bookingCode}</p></div><label><span className="label">Available room</span><select required className="field" value={roomId} onChange={(e) => setRoomId(e.target.value)}><option value="">Select physical room</option>{options.map((room) => <option key={room._id} value={room._id}>Room {room.roomNumber} · Floor {room.floor}</option>)}</select></label>{!options.length && <p className="text-sm text-amber-700">No available physical rooms match this reservation.</p>}{error && <p role="alert" className="text-sm text-red-700">{error}</p>}<button className="btn-primary w-full" disabled={busy || !options.length}>{busy ? 'Checking in…' : 'Confirm check-in'}</button></form>
-      : !bill ? <div><div className="rounded-xl bg-stone-50 p-4"><p className="font-semibold">{selection.stay.reservationId?.guestId?.name} · Room {selection.stay.roomId?.roomNumber}</p><p className="mt-1 text-sm text-stone-500">Checking out now will release the room and issue the bill.</p></div>{error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}<button className="btn-primary mt-5 w-full" onClick={checkOut} disabled={busy}>{busy ? 'Preparing bill…' : 'Check out & generate bill'}</button></div>
-      : <div><p className="mb-4 text-sm text-stone-500">Stay checked out. Add any final extra charges before payment.</p><div className="rounded-xl bg-stone-50 p-4 text-sm"><p>Room charges <span className="float-right">${bill.roomCharges.toFixed(2)}</span></p>{bill.extraCharges.map((item, index) => <p key={`${item.label}-${index}`} className="mt-2">{item.label}<span className="float-right">${item.amount.toFixed(2)}</span></p>)}<p className="mt-2">Tax (12%) <span className="float-right">${bill.tax.toFixed(2)}</span></p><p className="mt-3 border-t border-stone-200 pt-3 text-base font-bold">Total <span className="float-right">${bill.totalAmount.toFixed(2)}</span></p><p className="mt-3 flex items-center justify-between">Payment <StatusBadge status={bill.paymentStatus} /></p></div><form onSubmit={addCharge} className="mt-4 grid grid-cols-[1fr_100px_auto] gap-2"><input required placeholder="Extra charge" className="field" value={charge.label} onChange={(e) => setCharge({ ...charge, label: e.target.value })} /><input required min="0" step="0.01" type="number" placeholder="$" className="field" value={charge.amount} onChange={(e) => setCharge({ ...charge, amount: e.target.value })} /><button className="btn-secondary px-3" disabled={busy}><Plus size={16} /></button></form>{error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}<div className="mt-4 flex gap-2">{bill.paymentStatus === 'pending' ? <button className="btn-primary flex-1" onClick={markPaid}><Check size={16} /> Mark as paid</button> : <button className="btn-primary flex-1" onClick={() => onDone('Checkout complete. The bill is paid.')}>Done</button>}<button className="btn-secondary" onClick={onClose}>Close</button></div></div>}
+  const handleDownload = async () => {
+    setDownloading(true); setError('');
+    try { await downloadBillPdf(selection.stay._id, selection.stay.reservationId?.bookingCode); }
+    catch (e) { setError(errorMessage(e)); } finally { setDownloading(false); }
+  };
+  const modalTitle = selection.type === 'checkin' ? 'Check in guest' : selection.type === 'bill' ? 'Manage bill' : 'Check out & bill';
+  return <Modal title={modalTitle} onClose={onClose}>
+    {selection.type === 'checkin' ? <form onSubmit={checkIn} className="space-y-4"><div className="rounded-xl bg-stone-50 p-4"><p className="font-semibold">{selection.reservation.guestId?.name}</p>{selection.reservation.guestId?.email && <p className="text-xs text-stone-500">{selection.reservation.guestId.email}</p>}<p className="mt-1 text-sm text-stone-500">{selection.reservation.roomTypeId?.name} · {selection.reservation.bookingCode}</p></div><label><span className="label">Available room</span><select required className="field" value={roomId} onChange={(e) => setRoomId(e.target.value)}><option value="">Select physical room</option>{options.map((room) => <option key={room._id} value={room._id}>Room {room.roomNumber} · Floor {room.floor}</option>)}</select></label>{!options.length && <p className="text-sm text-amber-700">No available physical rooms match this reservation.</p>}<p className="text-xs text-stone-500">The customer will be notified automatically in their account when you confirm check-in.</p>{error && <p role="alert" className="text-sm text-red-700">{error}</p>}<button className="btn-primary w-full" disabled={busy || !options.length}>{busy ? 'Checking in…' : 'Confirm check-in'}</button></form>
+      : !bill ? <div><div className="rounded-xl bg-stone-50 p-4"><p className="font-semibold">{selection.stay.reservationId?.guestId?.name} · Room {selection.stay.roomId?.roomNumber}</p>{selection.stay.reservationId?.guestId?.email && <p className="text-xs text-stone-500">{selection.stay.reservationId.guestId.email}</p>}<p className="mt-1 text-sm text-stone-500">Checking out now will release the room, notify the customer, and generate their bill automatically.</p></div>{error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}<button className="btn-primary mt-5 w-full" onClick={checkOut} disabled={busy}>{busy ? 'Preparing bill…' : 'Check out & generate bill'}</button></div>
+      : <div>
+          <p className="mb-4 text-sm text-stone-500">{bill.paymentStatus === 'paid' ? 'This bill has been paid. You can download the PDF invoice below.' : 'The customer has been notified and can now see this bill in My reservations. Add any extra charges before marking paid.'}</p>
+          <div className="rounded-xl bg-stone-50 p-4 text-sm">
+            <p>Room charges <span className="float-right">${Number(bill.roomCharges).toFixed(2)}</span></p>
+            {(bill.extraCharges || []).map((item, index) => <p key={`${item.label}-${index}`} className="mt-2">{item.label}<span className="float-right">${Number(item.amount).toFixed(2)}</span></p>)}
+            <p className="mt-2">Tax (12%) <span className="float-right">${Number(bill.tax).toFixed(2)}</span></p>
+            <p className="mt-3 border-t border-stone-200 pt-3 text-base font-bold">Total <span className="float-right">${Number(bill.totalAmount).toFixed(2)}</span></p>
+            <p className="mt-3 flex items-center justify-between">Payment <StatusBadge status={bill.paymentStatus} /></p>
+          </div>
+          {bill.paymentStatus === 'pending' && <form onSubmit={addCharge} className="mt-4 grid grid-cols-[1fr_100px_auto] gap-2"><input required placeholder="Extra charge" className="field" value={charge.label} onChange={(e) => setCharge({ ...charge, label: e.target.value })} /><input required min="0" step="0.01" type="number" placeholder="$" className="field" value={charge.amount} onChange={(e) => setCharge({ ...charge, amount: e.target.value })} /><button className="btn-secondary px-3" disabled={busy}><Plus size={16} /></button></form>}
+          {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {bill.paymentStatus === 'pending' ? <button className="btn-primary flex-1" onClick={markPaid}><Check size={16} /> Mark as paid</button> : <button className="btn-primary flex-1" onClick={() => onDone('Done.')}>Done</button>}
+            <button className="btn-secondary" onClick={handleDownload} disabled={downloading}><Download size={16} />{downloading ? 'Preparing…' : 'PDF'}</button>
+            <button className="btn-secondary" onClick={onClose}>Close</button>
+          </div>
+        </div>}
   </Modal>;
 }
 

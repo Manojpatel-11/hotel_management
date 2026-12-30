@@ -8,6 +8,7 @@ const resources = require('../controllers/resources');
 const reservations = require('../controllers/reservations');
 const stays = require('../controllers/stays');
 const bills = require('../controllers/bills');
+const notifications = require('../controllers/notifications');
 
 const router = express.Router();
 const id = (field = 'id') => param(field).isMongoId().withMessage(`${field} must be a valid ID.`);
@@ -49,11 +50,19 @@ router.get('/reservations', requireAuth, allowRoles('admin', 'front_desk'), asyn
 router.patch('/reservations/:id/cancel', requireAuth, [id(), validate], asyncHandler(reservations.cancel));
 
 router.post('/stays/check-in', requireAuth, allowRoles('admin', 'front_desk'), [
-  body('reservationId').isMongoId(), body('roomId').isMongoId(), validate
+  body('reservationId').isMongoId(),
+  body('roomId').isMongoId(),
+  validate
 ], asyncHandler(stays.checkIn));
 router.post('/stays/:stayId/check-out', requireAuth, allowRoles('admin', 'front_desk'), [id('stayId'), validate], asyncHandler(stays.checkOut));
+router.get('/stays', requireAuth, allowRoles('admin', 'front_desk'), asyncHandler(stays.list));
 router.get('/stays/active', requireAuth, allowRoles('admin', 'front_desk'), asyncHandler(stays.active));
 
+router.get('/notifications/mine', requireAuth, asyncHandler(notifications.mine));
+router.patch('/notifications/read-all', requireAuth, asyncHandler(notifications.markAllRead));
+router.patch('/notifications/:id/read', requireAuth, [id(), validate], asyncHandler(notifications.markRead));
+
+router.get('/bills/:stayId/pdf', requireAuth, [id('stayId'), validate], asyncHandler(bills.downloadPdf));
 router.get('/bills/:stayId', requireAuth, [id('stayId'), validate], asyncHandler(bills.getByStay));
 router.post('/bills/:stayId/extra-charges', requireAuth, allowRoles('admin', 'front_desk'), [id('stayId'), text('label'), body('amount').isFloat({ min: 0 }), validate], asyncHandler(bills.addExtraCharge));
 router.patch('/bills/:stayId/paid', requireAuth, allowRoles('admin', 'front_desk'), [id('stayId'), validate], asyncHandler(bills.markPaid));

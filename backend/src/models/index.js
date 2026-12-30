@@ -74,6 +74,16 @@ const billSchema = new mongoose.Schema({
   issuedAt: { type: Date, default: Date.now }
 }, { timestamps: true });
 
+const notificationSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  reservationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Reservation' },
+  stayId: { type: mongoose.Schema.Types.ObjectId, ref: 'Stay' },
+  type: { type: String, enum: ['checked_in', 'checked_out'], required: true },
+  title: { type: String, required: true, trim: true },
+  message: { type: String, required: true, trim: true },
+  read: { type: Boolean, default: false, index: true }
+}, { timestamps: true });
+
 module.exports = {
   User: mongoose.models.User || mongoose.model('User', userSchema),
   Hotel: mongoose.models.Hotel || mongoose.model('Hotel', hotelSchema),
@@ -81,5 +91,6 @@ module.exports = {
   Room: mongoose.models.Room || mongoose.model('Room', roomSchema),
   Reservation: mongoose.models.Reservation || mongoose.model('Reservation', reservationSchema),
   Stay: mongoose.models.Stay || mongoose.model('Stay', staySchema),
-  Bill: mongoose.models.Bill || mongoose.model('Bill', billSchema)
+  Bill: mongoose.models.Bill || mongoose.model('Bill', billSchema),
+  Notification: mongoose.models.Notification || mongoose.model('Notification', notificationSchema)
 };

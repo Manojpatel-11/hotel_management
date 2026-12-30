@@ -1,4 +1,4 @@
-const { Reservation, Stay } = require('../models');
+const { Reservation, Stay, Bill } = require('../models');
 const { createReservation } = require('../services/reservations');
 const { assertHotelAccess } = require('../utils/access');
 
@@ -9,10 +9,31 @@ async function create(req, res) {
 
 async function mine(req, res) {
   const reservations = await Reservation.find({ guestId: req.user._id })
-    .populate('hotelId', 'name city')
+    .populate('hotelId', 'name city address')
     .populate('roomTypeId', 'name basePricePerNight')
-    .sort({ createdAt: -1 });
-  res.json({ success: true, data: reservations });
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const reservationIds = reservations.map((reservation) => reservation._id);
+  const [stays, bills] = reservationIds.length
+    ? await Promise.all([
+      Stay.find({ reservationId: { $in: reservationIds } })
+        .populate('roomId', 'roomNumber floor')
+        .populate('checkedInBy', 'name role')
+        .populate('checkedOutBy', 'name role')
+        .lean(),
+      Bill.find({ reservationId: { $in: reservationIds } }).lean()
+    ])
+    : [[], []];
+
+  const stayByReservation = new Map(stays.map((stay) => [String(stay.reservationId), stay]));
+  const billByReservation = new Map(bills.map((bill) => [String(bill.reservationId), bill]));
+  const data = reservations.map((reservation) => ({
+    ...reservation,
+    stay: stayByReservation.get(String(reservation._id)) || null,
+    bill: billByReservation.get(String(reservation._id)) || null
+  }));
+  res.json({ success: true, data });
 }
 
 async function stayForReservation(req, res) {
